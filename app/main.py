@@ -279,8 +279,31 @@ def analyze(request: EngineeringRequest):
             input=synthesis_input,
         )
     except Exception as exc:
-        # Expose the provider's diagnostic message (not credentials) so 404s can be resolved.
-        safe_message = " ".join(str(exc).split())[:500]
+        # Extract provider diagnostics without exposing request headers or credentials.
+        diagnostic_parts = []
+        status_code = getattr(exc, "status_code", None)
+        if status_code is not None:
+            diagnostic_parts.append(f"provider_status={status_code}")
+        code = getattr(exc, "code", None)
+        if code:
+            diagnostic_parts.append(f"provider_code={code}")
+        body = getattr(exc, "body", None)
+        if body:
+            diagnostic_parts.append(f"provider_body={body}")
+        response = getattr(exc, "response", None)
+        if response is not None:
+            try:
+                response_text = response.text
+                if response_text:
+                    diagnostic_parts.append(f"provider_response={response_text}")
+            except Exception:
+                pass
+        message = str(exc).strip()
+        if message:
+            diagnostic_parts.append(message)
+        safe_message = " ".join(" ".join(diagnostic_parts).split())[:700]
+        if not safe_message:
+            safe_message = "The provider returned no diagnostic message; inspect Render logs for the request timestamp."
         raise HTTPException(
             status_code=502,
             detail=f"AI specialist workflow failed: {type(exc).__name__}: {safe_message}"
