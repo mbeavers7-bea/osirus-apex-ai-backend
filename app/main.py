@@ -198,6 +198,28 @@ runButton.addEventListener("click",async()=>{
 </body></html>""")
 
 
+AGENT_REGISTRY = {
+    "vehicle_design": {"name": "Vehicle Design Agent", "systems": ["vehicle", "mechanical_chassis"], "mission": "Vehicle architecture, packaging, mass properties, chassis, and design trade-offs."},
+    "powertrain": {"name": "Powertrain Agent", "systems": ["propulsion"], "mission": "EV, hybrid, diesel, hydrogen fuel-cell, and hydrogen-combustion pathway comparisons."},
+    "battery_materials": {"name": "Battery & Materials Agent", "systems": ["battery_graphene", "materials_manufacturing"], "mission": "Battery chemistry research, graphene material claims, manufacturability, and evidence requirements."},
+    "controls_software": {"name": "Controls & Embedded Software Agent", "systems": ["electrical_controls", "software_embedded"], "mission": "Electrical architecture, controls, embedded software, interfaces, and verification."},
+    "aerospace": {"name": "Aerospace Agent", "systems": ["aerospace_evtol"], "mission": "eVTOL and flight-system research, aircraft-level constraints, and certification pathways."},
+    "engineering_review": {"name": "Engineering Review Agent", "systems": ["safety_validation", "research_knowledge"], "mission": "Cross-system hazards, evidence quality, validation planning, and human approval gates."}
+}
+
+SYSTEM_TO_AGENT = {system: agent_id for agent_id, agent in AGENT_REGISTRY.items() for system in agent["systems"]}
+
+@app.get("/api/agents/catalog", dependencies=[Depends(authorize)])
+def agents_catalog():
+    return {
+        "platform": "OSIRUS APEX AI",
+        "framework_version": "0.2.0",
+        "orchestration_mode": "sequential_specialist_agents_then_coordinator",
+        "agents": [{"id": key, "name": value["name"], "systems": value["systems"], "mission": value["mission"]} for key, value in AGENT_REGISTRY.items()],
+        "governance": {"human_approval_required": True, "safety_critical_release_by_ai": False, "outputs_are_preliminary": True}
+    }
+
+
 @app.post("/api/engineering/analyze", response_model=EngineeringResponse, dependencies=[Depends(authorize)])
 def analyze(request: EngineeringRequest):
     api_key = os.getenv("OPENAI_API_KEY")
@@ -205,30 +227,71 @@ def analyze(request: EngineeringRequest):
     if not api_key or not model:
         raise HTTPException(status_code=503, detail="OpenAI server configuration is incomplete")
     client = OpenAI(api_key=api_key)
-    specialists = ", ".join(request.systems)
-    instructions = (
-        "You are OSIRUS APEX AI, an engineering intelligence coordinator. "
-        "Produce a structured preliminary engineering analysis. Separate verified facts, "
-        "assumptions, unknowns, and recommendations. Never invent test results, performance, "
-        "certification, supplier data, or compliance status. Treat graphene as a material, "
-        "not an energy source. Water is not a fuel; electrolysis requires external energy. "
-        "Distinguish hydrogen fuel cells from hydrogen combustion. Identify hazards, required "
-        "verification, and applicable expert review. Do not provide instructions for hazardous "
-        "high-voltage, hydrogen, or flight testing. All safety-critical design and release "
-        "decisions require qualified human approval."
-    )
+    selected_agent_ids = list(dict.fromkeys(SYSTEM_TO_AGENT[s] for s in request.systems))
+    specialist_reports = []
     try:
-        result = client.responses.create(
+        for agent_id in selected_agent_ids:
+            agent = AGENT_REGISTRY[agent_id]
+            assigned = [s for s in request.systems if s in agent["systems"]]
+            prompt = (
+                f"Project: {request.project}\nAssigned systems: {', '.join(assigned)}\n"
+                f"Mission: {agent['mission']}\nEngineering task: {request.task}\n\n"
+                "Act only as this specialist. Return findings, requirements and assumptions, "
+                "design considerations, evidence needed, hazards and mitigations, validation "
+                "questions, unresolved issues, and items requiring human approval. Separate "
+                "verified facts from assumptions. Never invent test results, performance, "
+                "certification, supplier data, or compliance status."
+            )
+            result = client.responses.create(
+                model=model,
+                instructions=(
+                    "You are a specialist sub-agent within OSIRUS APEX AI. Produce cautious, "
+                    "evidence-oriented preliminary research. Graphene is a material, not an "
+                    "energy source. Water is not a fuel; electrolysis requires external energy. "
+                    "Distinguish hydrogen fuel cells from hydrogen combustion. Do not provide "
+                    "hazardous high-voltage, hydrogen, or flight-testing instructions. "
+                    "Safety-critical decisions require qualified human approval."
+                ),
+                input=prompt,
+            )
+            specialist_reports.append({"agent": agent["name"], "systems": assigned, "report": result.output_text})
+
+        synthesis_input = (
+            f"Project: {request.project}\nTask: {request.task}\n\n"
+            "SPECIALIST REPORTS (preliminary inputs, not verified facts):\n"
+            + "\n\n".join(
+                f"### {item['agent']} — {', '.join(item['systems'])}\n{item['report']}"
+                for item in specialist_reports
+            )
+            + "\n\nSynthesize the reports. Identify conflicts, dependencies, missing evidence, "
+              "cross-system risks, and a staged validation plan. Distinguish facts, assumptions, "
+              "and recommendations. End with explicit human approval gates."
+        )
+        coordinated = client.responses.create(
             model=model,
-            instructions=instructions,
-            input=f"Project: {request.project}\nAssigned specialist roles: {specialists}\nEngineering task: {request.task}\n\nReturn: executive summary; requirements and assumptions; system considerations; evidence needed; hazards and mitigations; validation plan; unresolved questions; human approval gates.",
+            instructions=(
+                "You are the central OSIRUS APEX AI Engineering Coordinator. Integrate specialist "
+                "reports without overstating certainty. Never invent test results, performance, "
+                "certification, supplier data, or compliance status. Do not authorize procurement, "
+                "fabrication, testing, manufacturing, or flight. Qualified human engineering review "
+                "is mandatory for safety-critical decisions."
+            ),
+            input=synthesis_input,
         )
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"AI provider request failed: {type(exc).__name__}") from exc
+        raise HTTPException(status_code=502, detail=f"AI specialist workflow failed: {type(exc).__name__}") from exc
+
     return EngineeringResponse(
         project=request.project,
-        assigned_specialists=request.systems,
-        status="preliminary_analysis_requires_review",
-        analysis=result.output_text,
-        approval_notice="Not a released engineering design. Qualified human review is mandatory before procurement, fabrication, testing, manufacturing, or flight activity.",
+        assigned_specialists=[AGENT_REGISTRY[a]["name"] for a in selected_agent_ids],
+        status="multi_agent_preliminary_analysis_requires_review",
+        analysis=(
+            "SPECIALIST WORKFLOW\n"
+            + "\n\n".join(
+                f"{item['agent']} ({', '.join(item['systems'])}):\n{item['report']}"
+                for item in specialist_reports
+            )
+            + "\n\nCENTRAL COORDINATOR SYNTHESIS\n" + coordinated.output_text
+        ),
+        approval_notice="Preliminary multi-agent research only. Not a released engineering design. Qualified human review is mandatory before procurement, fabrication, testing, manufacturing, or flight activity."
     )
