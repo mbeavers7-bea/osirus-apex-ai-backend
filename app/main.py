@@ -7,7 +7,7 @@ from fastapi.responses import HTMLResponse
 from openai import OpenAI
 from pydantic import BaseModel, Field
 
-app = FastAPI(title="OSIRUS APEX AI", version="0.1.1")
+app = FastAPI(title="OSIRUS APEX AI", version="0.1.2")
 
 class EngineeringRequest(BaseModel):
     project: str = Field(default="OSIRUS GT", max_length=120)
@@ -86,7 +86,7 @@ def logout(response: Response):
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "OSIRUS APEX AI", "version": "0.1.1"}
+    return {"status": "ok", "service": "OSIRUS APEX AI", "version": "0.1.2"}
 
 
 @app.get("/console", response_class=HTMLResponse)
@@ -143,7 +143,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}.warning{color:#e8c
 <button id="run" type="button">RUN ENGINEERING ANALYSIS</button>
 </section>
 <section class="panel">
-<div id="status" class="status" role="status">Ready. Enter your APEX API token and run the test.</div>
+<div id="status" class="status" role="status">Ready. Sign in and run an engineering request.</div>
 <div id="result"></div>
 </section>
 <p class="hint warning">Outputs are preliminary research assistance, not released engineering designs. Qualified human review is mandatory for safety-critical decisions.</p>
@@ -158,7 +158,7 @@ async function refreshSession(){
  const d=await r.json();
  loginPanel.style.display=d.authenticated?"none":"block";
  logoutButton.style.display=d.authenticated?"block":"none";
- sessionInfo.textContent=d.authenticated?"Administrator session active.":"Sign in to start a secure 12-hour session."; 
+ sessionInfo.textContent=d.authenticated?"Administrator session active.":"Sign in to start a secure 12-hour session.";
  runButton.disabled=!d.authenticated;
 }
 document.getElementById("login").addEventListener("click",async()=>{
@@ -279,7 +279,12 @@ def analyze(request: EngineeringRequest):
             input=synthesis_input,
         )
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"AI specialist workflow failed: {type(exc).__name__}") from exc
+        # Expose the provider's diagnostic message (not credentials) so 404s can be resolved.
+        safe_message = " ".join(str(exc).split())[:500]
+        raise HTTPException(
+            status_code=502,
+            detail=f"AI specialist workflow failed: {type(exc).__name__}: {safe_message}"
+        ) from exc
 
     return EngineeringResponse(
         project=request.project,
